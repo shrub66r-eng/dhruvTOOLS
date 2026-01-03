@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>3D to 2D Sprite Capture</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <style>
+        body { 
+            overscroll-behavior: none; 
+            touch-action: pan-y;
+            user-select: none; /* Prevent text selection on long press */
+            -webkit-user-select: none;
+        }
+        
+        /* Custom Scrollbar */
+        .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scroll::-webkit-scrollbar-thumb { background: #4B5563; border-radius: 3px; }
+        .custom-scroll::-webkit-scrollbar-track { background: #1F2937; }
+
+        /* Checkerboard BG */
+        .checkerboard {
+            background-image: 
+                linear-gradient(45deg, #ccc 25%, transparent 25%), 
+                linear-gradient(-45deg, #ccc 25%, transparent 25%), 
+                linear-gradient(45deg, transparent 75%, #ccc 75%), 
+                linear-gradient(-45deg, transparent 75%, #ccc 75%);
+            background-size: 20px 20px;
+            background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+            background-color: white;
+        }
+
+        /* Pixelated Canvas */
+        canvas.pixelated {
+            image-rendering: -moz-crisp-edges;
+            image-rendering: pixelated;
+        }
+
+        /* Mobile-Friendly Sliders */
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+            height: 30px; /* Larger touch area container */
+            touch-action: none; /* Prevent scroll while sliding */
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 24px;
+            width: 24px;
+            border-radius: 50%;
+            background: #60A5FA;
+            margin-top: -10px;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+            border: 2px solid #1F2937;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            background: #4B5563;
+            border-radius: 2px;
+        }
+        
+        /* Disabled state */
+        input[type=range]:disabled::-webkit-slider-thumb {
+            background: #4B5563;
+        }
+
+        /* Number inputs */
+        input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+        input[type=number]::-webkit-inner-spin-button, 
+        input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        
+        #loader { backdrop-filter: blur(5px); }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-900 text-gray-200 h-screen w-full flex flex-col overflow-hidden font-sans">
+
+    <!-- 1. HEADER / 3D WORLD VIEW -->
+    <div class="flex-none h-[30vh] relative bg-gray-800 border-b border-gray-700">
+        <div id="world-container" class="w-full h-full cursor-move touch-none"></div>
+        <div class="absolute top-2 left-2 bg-black/50 px-2 py-1 rounded text-[10px] uppercase font-bold text-white pointer-events-none">
+            <i class="fas fa-cube mr-1"></i> Editor View
+        </div>
+        <div class="absolute top-2 right-2 flex gap-2">
+            <button id="delete-model" class="bg-red-600/90 active:bg-red-700 text-white text-xs px-3 py-2 rounded shadow transition hidden" title="Delete Model">
+                <i class="fas fa-trash"></i>
+            </button>
+            <label for="file-upload" class="bg-blue-600/90 active:bg-blue-700 text-white text-xs px-3 py-2 rounded shadow cursor-pointer transition flex items-center">
+                <i class="fas fa-folder-open mr-2"></i> Load 3D File
+            </label>
+            <input id="file-upload" type="file" accept=".glb,.gltf,.obj" class="hidden" />
+        </div>
+    </div>
+
+    <!-- 2. PREVIEW AREA (SPRITE OUTPUT) -->
+    <div class="flex-none h-[28vh] bg-gray-950 flex flex-col items-center justify-center relative p-2 border-b border-gray-700">
+        
+        <div class="w-full flex justify-between px-4 mb-1 items-end">
+            <span class="text-[10px] font-bold text-gray-500 uppercase tracking-wider">
+                <i class="fas fa-image mr-1"></i> Sprite Preview
+            </span>
+            <span id="dims-display" class="text-xs font-mono text-blue-400">64x64</span>
+        </div>
+
+        <div class="relative group shadow-2xl border-2 border-gray-700 rounded-sm overflow-hidden bg-white select-none">
+            <div class="checkerboard absolute inset-0 opacity-50"></div>
+            <canvas id="preview-canvas" class="pixelated relative z-10 w-[128px] h-[128px]" width="64" height="64"></canvas>
+            
+            <!-- Safe Area -->
+            <div id="safe-area" class="absolute inset-0 z-20 border border-red-500/50 border-dashed m-1 pointer-events-none hidden"></div>
+        </div>
+        
+        <div class="absolute bottom-2 right-4">
+             <button id="toggle-safe" class="text-xs bg-gray-800 p-2 rounded text-gray-400 hover:text-white active:bg-gray-700" title="Toggle Safe Area">
+                <i class="fas fa-border-none"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- 3. CONTROLS PANEL (SCROLLABLE) -->
+    <div class="flex-1 bg-gray-900 overflow-y-auto custom-scroll p-4 pb-20 space-y-6">
+        
+        <!-- A. ANIMATION & TIMELINE -->
+        <div class="bg-gray-800/50 p-3 rounded-lg border border-gray-700">
+            <div class="flex gap-2 mb-3">
+                <select id="anim-select" class="flex-1 bg-gray-800 border border-gray-600 text-sm rounded px-3 py-2 focus:outline-none focus:border-blue-500">
+                    <option value="">No Animation</option>
+                </select>
+                <button id="play-pause" class="w-12 bg-gray-700 hover:bg-gray-600 active:bg-gray-500 rounded text-white flex items-center justify-center transition-colors">
+                    <i class="fas fa-play"></i>
+                </button>
+            </div>
+            
+            <!-- Frame Stepping -->
+            <div class="flex items-center gap-4">
+                <button id="prev-frame" class="h-10 w-12 bg-gray-800 border border-gray-600 rounded hover:bg-gray-700 active:scale-95 transition flex items-center justify-center">
+                    <i class="fas fa-chevron-left"></i>
+                </button>
+                <div class="flex-1 text-center">
+                    <div class="text-[10px] text-gray-500 uppercase">Current Frame</div>
+                    <div id="frame-display" class="font-mono text-blue-400 font-bold">0</div>
+                </div>
+                <button id="next-frame" class="h-10 w-12 bg-gray-800 border border-gray-600 rounded hover:bg-gray-700 active:scale-95 transition flex items-center justify-center">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+            
+            <!-- Capture Mode (UI Placeholder) -->
+            <div class="mt-3 flex bg-gray-900 rounded p-1">
+                <button class="flex-1 text-[10px] py-1 bg-gray-700 text-white rounded shadow-sm">Single Frame</button>
+                <button class="flex-1 text-[10px] py-1 text-gray-500">Strip (WIP)</button>
+            </div>
+        </div>
+
+        <!-- B. SPRITE VIEW SETTINGS -->
+        <div class="bg-gray-800/50 p-3 rounded-lg border border-gray-700">
+            <div class="flex justify-between items-center mb-3">
+                <h3 class="text-xs font-bold text-gray-400 uppercase tracking-wider">Camera Rig</h3>
+                <div class="flex items-center gap-2">
+                     <label class="flex items-center gap-2 text-xs cursor-pointer select-none">
+                        <input type="checkbox" id="lock-view" class="form-checkbox h-3 w-3 text-blue-600 bg-gray-700 border-gray-600 rounded">
+                        <span class="text-gray-400">Lock View</span>
+                    </label>
+                    <button id="auto-fit" class="text-[10px] bg-blue-600 text-white px-2 py-1 rounded active:bg-blue-500">Auto Fit</button>
+                </div>
+            </div>
+
+            <!-- View Mode -->
+            <div class="mb-4">
+                <select id="view-mode" class="w-full bg-gray-800 border border-gray-600 text-sm rounded px-2 py-2 focus:outline-none focus:border-blue-500 mb-1">
+                    <option value="side">Side View (Right)</option>
+                    <option value="left">Side View (Left)</option>
+                    <option value="front">Front View</option>
+                    <option value="top">Top View</option>
+                    <option value="iso">Isometric</option>
+                </select>
+            </div>
+            
+            <!-- Sliders Container -->
+            <div class="space-y-5 px-1">
+                <!-- Zoom -->
+                <div class="flex items-center gap-3">
+                    <div class="w-12 text-[10px] text-gray-400 font-bold">ZOOM</div>
+                    <input type="range" id="cam-zoom" min="0.1" max="5.0" step="0.1" value="1.0" class="flex-1">
+                    <input type="number" id="cam-zoom-num" value="1.0" step="0.1" class="w-14 bg-gray-900 border border-gray-700 text-xs rounded px-1 py-1 text-center text-blue-300">
+                </div>
+                <!-- Pan X -->
+                <div class="flex items-center gap-3">
+                    <div class="w-12 text-[10px] text-gray-400 font-bold">PAN X</div>
+                    <input type="range" id="cam-x" min="-2" max="2" step="0.05" value="0" class="flex-1">
+                    <input type="number" id="cam-x-num" value="0" step="0.05" class="w-14 bg-gray-900 border border-gray-700 text-xs rounded px-1 py-1 text-center text-blue-300">
+                </div>
+                <!-- Pan Y -->
+                <div class="flex items-center gap-3">
+                    <div class="w-12 text-[10px] text-gray-400 font-bold">PAN Y</div>
+                    <input type="range" id="cam-y" min="-2" max="2" step="0.05" value="0" class="flex-1">
+                    <input type="number" id="cam-y-num" value="0" step="0.05" class="w-14 bg-gray-900 border border-gray-700 text-xs rounded px-1 py-1 text-center text-blue-300">
+                </div>
+            </div>
+            
+            <button id="reset-cam" class="mt-4 w-full text-[10px] text-gray-500 hover:text-gray-300 py-1 border border-gray-700 rounded border-dashed">Reset Position</button>
+        </div>
+
+        <!-- C. OUTPUT & CAPTURE -->
+        <div class="bg-gray-800/50 p-3 rounded-lg border border-gray-700">
+            <h3 class="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Resolution</h3>
+            
+            <div class="flex gap-2 mb-4">
+                <button class="res-preset flex-1 bg-gray-700 hover:bg-gray-600 active:bg-blue-600 text-xs py-2 rounded transition-colors" data-res="64">64</button>
+                <button class="res-preset flex-1 bg-gray-700 hover:bg-gray-600 active:bg-blue-600 text-xs py-2 rounded transition-colors" data-res="128">128</button>
+                <button class="res-preset flex-1 bg-gray-700 hover:bg-gray-600 active:bg-blue-600 text-xs py-2 rounded transition-colors" data-res="256">256</button>
+                <select id="res-select" class="w-16 bg-gray-900 border border-gray-600 text-xs rounded px-1">
+                    <option value="32">32</option>
+                    <option value="64" selected>64</option>
+                    <option value="128">128</option>
+                    <option value="256">256</option>
+                    <option value="512">512</option>
+                </select>
+            </div>
+
+            <button id="capture-btn" class="w-full bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-bold py-4 rounded-lg shadow-lg active:scale-98 transition transform flex items-center justify-center gap-3">
+                <i class="fas fa-camera fa-lg"></i>
+                <span>CAPTURE SPRITE</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Loader -->
+    <div id="loader" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 text-white hidden">
+        <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-white mb-4"></div>
+        <p id="loader-text">Processing...</p>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+        import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+
+        // --- GLOBAL STATE ---
+        const state = {
+            currentMixer: null,
+            animations: [],
+            currentAction: null,
+            isPlaying: false,
+            captureRes: 64,
+            fileName: 'sprite',
+            frameCounter: 1,
+            // Camera State
+            viewMode: 'side',
+            zoom: 1.0,
+            panX: 0,
+            panY: 0,
+            isLocked: false,
+            modelCenter: new THREE.Vector3(0, 0, 0),
+            frustumSize: 4
+        };
+
+        // --- DOM ELEMENTS ---
+        const els = {
+            world: document.getElementById('world-container'),
+            canvas: document.getElementById('preview-canvas'),
+            loader: document.getElementById('loader'),
+            fileIn: document.getElementById('file-upload'),
+            animSelect: document.getElementById('anim-select'),
+            playPause: document.getElementById('play-pause'),
+            frameDisp: document.getElementById('frame-display'),
+            delBtn: document.getElementById('delete-model'),
+            
+            // Camera Controls
+            viewMode: document.getElementById('view-mode'),
+            zoom: document.getElementById('cam-zoom'),
+            zoomNum: document.getElementById('cam-zoom-num'),
+            panX: document.getElementById('cam-x'),
+            panXNum: document.getElementById('cam-x-num'),
+            panY: document.getElementById('cam-y'),
+            panYNum: document.getElementById('cam-y-num'),
+            lockView: document.getElementById('lock-view'),
+            autoFit: document.getElementById('auto-fit'),
+            
+            // Output
+            resSelect: document.getElementById('res-select'),
+            resPresets: document.querySelectorAll('.res-preset'),
+            dimsDisp: document.getElementById('dims-display'),
+            safeArea: document.getElementById('safe-area'),
+            safeToggle: document.getElementById('toggle-safe'),
+            captureBtn: document.getElementById('capture-btn'),
+            
+            // Nav
+            prevFrame: document.getElementById('prev-frame'),
+            nextFrame: document.getElementById('next-frame'),
+            resetCam: document.getElementById('reset-cam')
+        };
+
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x222222);
+
+        // Lighting
+        const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 1.2);
+        hemiLight.position.set(0, 20, 0);
+        scene.add(hemiLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        dirLight.position.set(5, 10, 5);
+        scene.add(dirLight);
+        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+
+        // Grid
+        const gridHelper = new THREE.GridHelper(10, 10, 0x555555, 0x333333);
+        scene.add(gridHelper);
+
+        // Main Camera (Editor)
+        const mainCamera = new THREE.PerspectiveCamera(45, els.world.clientWidth / els.world.clientHeight, 0.1, 100);
+        mainCamera.position.set(3, 3, 5);
+
+        // Renderer (Editor)
+        const mainRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+        mainRenderer.setSize(els.world.clientWidth, els.world.clientHeight);
+        mainRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        mainRenderer.outputColorSpace = THREE.SRGBColorSpace;
+        els.world.appendChild(mainRenderer.domElement);
+
+        const controls = new OrbitControls(mainCamera, mainRenderer.domElement);
+        controls.enableDamping = true;
+        controls.target.set(0, 1, 0);
+
+        // Capture Camera (Orthographic)
+        const captureCamera = new THREE.OrthographicCamera(
+            state.frustumSize / -2, state.frustumSize / 2,
+            state.frustumSize / 2, state.frustumSize / -2,
+            0.1, 100
+        );
+        scene.add(captureCamera);
+
+        // Preview Renderer
+        const previewRenderer = new THREE.WebGLRenderer({ 
+            canvas: els.canvas, 
+            alpha: true, 
+            antialias: true,
+            preserveDrawingBuffer: true 
+        });
+        previewRenderer.setSize(64, 64); 
+        previewRenderer.outputColorSpace = THREE.SRGBColorSpace;
+
+        // --- MODEL LOADING ---
+        const gltfLoader = new GLTFLoader();
+        const objLoader = new OBJLoader();
+        let currentModel = null;
+        let modelBox = new THREE.Box3();
+
+        // Default Cube
+        const cube = new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ color: 0x00ff00 })
+        );
+        cube.position.y = 0.5;
+        scene.add(cube);
+        currentModel = cube;
+
+        // --- CORE FUNCTIONS ---
+        
+        function updateModelCenter() {
+            if (currentModel) {
+                modelBox.setFromObject(currentModel);
+                modelBox.getCenter(state.modelCenter);
+            }
+        }
+
+        function updateCaptureCamera() {
+            // 1. Base Transform based on View Mode
+            const dist = 10;
+            const center = state.modelCenter;
+            captureCamera.rotation.set(0, 0, 0);
+
+            switch (state.viewMode) {
+                case 'side': // Right Side
+                    captureCamera.position.set(center.x + dist, center.y, center.z);
+                    captureCamera.lookAt(center);
+                    break;
+                case 'left': // Left Side
+                    captureCamera.position.set(center.x - dist, center.y, center.z);
+                    captureCamera.lookAt(center);
+                    break;
+                case 'front':
+                    captureCamera.position.set(center.x, center.y, center.z + dist);
+                    captureCamera.lookAt(center);
+                    break;
+                case 'top':
+                    captureCamera.position.set(center.x, center.y + dist, center.z);
+                    captureCamera.lookAt(center);
+                    // Force up vector to Z- so it looks "up" on screen correctly for top-down games
+                    captureCamera.up.set(0, 0, -1); 
+                    captureCamera.lookAt(center);
+                    break;
+                case 'iso':
+                    captureCamera.position.set(center.x + dist, center.y + dist, center.z + dist);
+                    captureCamera.lookAt(center);
+                    break;
+            }
+            
+            // Reset UP vector if not top view
+            if(state.viewMode !== 'top') captureCamera.up.set(0, 1, 0);
+
+            // 2. Apply Zoom
+            captureCamera.zoom = state.zoom;
+            
+            // 3. Apply Pan
+            captureCamera.translateX(-state.panX);
+            captureCamera.translateY(-state.panY);
+
+            captureCamera.updateProjectionMatrix();
+        }
+
+        function autoFitModel() {
+            if(!currentModel) return;
+            updateModelCenter();
+            
+            // Get size
+            const size = new THREE.Vector3();
+            modelBox.getSize(size);
+            
+            // Determine max dimension based on view
+            let maxDim = Math.max(size.x, size.y, size.z);
+            
+            // Ortho Zoom = FrustumSize / ObjectSize
+            // Add 10% margin
+            let newZoom = (state.frustumSize / maxDim) * 0.9;
+            
+            // Clamp reasonable values
+            newZoom = Math.min(Math.max(newZoom, 0.1), 5.0);
+            
+            state.zoom = newZoom;
+            state.panX = 0;
+            state.panY = 0;
+            
+            updateUIFromState();
+        }
+
+        function updateUIFromState() {
+            els.zoom.value = state.zoom;
+            els.zoomNum.value = state.zoom.toFixed(2);
+            els.panX.value = state.panX;
+            els.panXNum.value = state.panX.toFixed(2);
+            els.panY.value = state.panY;
+            els.panYNum.value = state.panY.toFixed(2);
+        }
+
+        // --- UI HANDLERS ---
+        
+        // 1. File Upload
+        els.fileIn.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            els.loader.classList.remove('hidden');
+            const url = URL.createObjectURL(file);
+            const isOBJ = file.name.toLowerCase().endsWith('.obj');
+
+            // Cleanup
+            if(currentModel) scene.remove(currentModel);
+            if(state.currentMixer) {
+                state.currentMixer.stopAllAction();
+                state.currentMixer = null;
+            }
+            if(cube.parent) scene.remove(cube);
+
+            const onLoad = (model, animations, name) => {
+                currentModel = model;
+                scene.add(currentModel);
+                
+                // Reset View
+                state.zoom = 1.0;
+                state.panX = 0;
+                state.panY = 0;
+                updateUIFromState();
+
+                // Center World Camera
+                updateModelCenter();
+                controls.target.copy(state.modelCenter);
+                
+                // Animations
+                setupAnimations(animations);
+                
+                state.fileName = name.split('.')[0];
+                state.frameCounter = 1;
+                state.isPlaying = false;
+                updatePlayIcon();
+                
+                els.delBtn.classList.remove('hidden');
+                els.loader.classList.add('hidden');
+                
+                // Auto Fit on Load
+                setTimeout(autoFitModel, 100); 
+            };
+
+            if (isOBJ) {
+                objLoader.load(url, (root) => {
+                    // Add basic material
+                    root.traverse(c => { if(c.isMesh && !c.material) c.material = new THREE.MeshStandardMaterial({color:0xcccccc}); });
+                    onLoad(root, [], file.name);
+                }, undefined, (e) => { console.error(e); els.loader.classList.add('hidden'); });
+            } else {
+                gltfLoader.load(url, (gltf) => {
+                    onLoad(gltf.scene, gltf.animations, file.name);
+                }, undefined, (e) => { console.error(e); els.loader.classList.add('hidden'); });
+            }
+        });
+
+        els.delBtn.addEventListener('click', () => {
+            if(confirm("Delete model?")) {
+                scene.remove(currentModel);
+                scene.add(cube);
+                currentModel = cube;
+                els.delBtn.classList.add('hidden');
+                els.fileIn.value = "";
+                els.animSelect.innerHTML = '<option>No Animation</option>';
+            }
+        });
+
+        // 2. Camera Controls
+        function syncSlider(slider, num, key) {
+            const update = (val) => {
+                if(state.isLocked && (key === 'panX' || key === 'panY')) return;
+                state[key] = parseFloat(val);
+                slider.value = state[key];
+                num.value = state[key].toFixed(2);
+            };
+            slider.addEventListener('input', (e) => { e.stopPropagation(); update(e.target.value); });
+            num.addEventListener('change', (e) => update(e.target.value));
+        }
+        syncSlider(els.zoom, els.zoomNum, 'zoom');
+        syncSlider(els.panX, els.panXNum, 'panX');
+        syncSlider(els.panY, els.panYNum, 'panY');
+
+        els.viewMode.addEventListener('change', (e) => {
+            state.viewMode = e.target.value;
+        });
+
+        els.lockView.addEventListener('change', (e) => {
+            state.isLocked = e.target.checked;
+            // Disable Pan Inputs
+            els.panX.disabled = state.isLocked;
+            els.panY.disabled = state.isLocked;
+            els.panXNum.disabled = state.isLocked;
+            els.panYNum.disabled = state.isLocked;
+            
+            // Visual feedback
+            const opacity = state.isLocked ? '0.5' : '1';
+            els.panX.parentElement.style.opacity = opacity;
+            els.panY.parentElement.style.opacity = opacity;
+        });
+
+        els.autoFit.addEventListener('click', autoFitModel);
+        
+        els.resetCam.addEventListener('click', () => {
+            state.zoom = 1.0; state.panX = 0; state.panY = 0;
+            updateUIFromState();
+        });
+
+        // 3. Animation Controls
+        function setupAnimations(anims) {
+            els.animSelect.innerHTML = '<option value="">No Animation</option>';
+            state.animations = anims;
+            if(anims.length > 0) {
+                state.currentMixer = new THREE.AnimationMixer(currentModel);
+                anims.forEach((clip, i) => {
+                    const opt = document.createElement('option');
+                    opt.value = i; opt.text = clip.name;
+                    els.animSelect.appendChild(opt);
+                });
+                els.animSelect.value = "0";
+                playAnim(0);
+            }
+        }
+
+        function playAnim(idx) {
+            if(!state.currentMixer) return;
+            state.currentMixer.stopAllAction();
+            const clip = state.animations[idx];
+            if(clip) {
+                const action = state.currentMixer.clipAction(clip);
+                action.play();
+                action.paused = !state.isPlaying;
+                state.currentAction = action;
+            }
+        }
+
+        els.animSelect.addEventListener('change', (e) => {
+            if(e.target.value === "") return;
+            playAnim(parseInt(e.target.value));
+            state.frameCounter = 1;
+        });
+
+        els.playPause.addEventListener('click', () => {
+            state.isPlaying = !state.isPlaying;
+            if(state.currentAction) state.currentAction.paused = !state.isPlaying;
+            updatePlayIcon();
+        });
+
+        function updatePlayIcon() {
+            els.playPause.innerHTML = state.isPlaying ? '<i class="fas fa-pause"></i>' : '<i class="fas fa-play"></i>';
+        }
+
+        // 4. Frame Stepping
+        const frameTime = 1/30;
+        els.nextFrame.addEventListener('click', (e) => {
+            e.stopPropagation(); // Stop touch event propagating to sliders
+            state.isPlaying = false;
+            updatePlayIcon();
+            
+            // Manually advance frame even if paused
+            if(state.currentAction) {
+                state.currentAction.paused = true; // Ensure it's paused so we manually control time
+                let t = state.currentAction.time + frameTime;
+                const duration = state.currentAction.getClip().duration;
+                
+                // Loop if we reach the end
+                if(t > duration) t = 0;
+                
+                state.currentAction.time = t;
+                if(state.currentMixer) state.currentMixer.update(0); // Force update visual state
+            }
+        });
+
+        els.prevFrame.addEventListener('click', (e) => {
+            e.stopPropagation();
+            state.isPlaying = false;
+            updatePlayIcon();
+            if(state.currentAction) {
+                state.currentAction.paused = true;
+                let t = state.currentAction.time - frameTime;
+                if(t < 0) t = state.currentAction.getClip().duration;
+                state.currentAction.time = t;
+                state.currentMixer.update(0);
+            }
+        });
+
+        // 5. Output Settings
+        els.resPresets.forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const res = e.target.dataset.res;
+                els.resSelect.value = res;
+                updateRes(res);
+            });
+        });
+
+        els.resSelect.addEventListener('change', (e) => updateRes(e.target.value));
+
+        function updateRes(val) {
+            const size = parseInt(val);
+            state.captureRes = size;
+            previewRenderer.setSize(size, size);
+            els.dimsDisp.innerText = `${size}x${size}`;
+        }
+
+        els.safeToggle.addEventListener('click', () => els.safeArea.classList.toggle('hidden'));
+
+        els.captureBtn.addEventListener('click', () => {
+            gridHelper.visible = false; 
+            previewRenderer.render(scene, captureCamera);
+            gridHelper.visible = true;
+
+            const dataURL = els.canvas.toDataURL('image/png');
+            const link = document.createElement('a');
+            const anim = state.currentAction ? state.currentAction.getClip().name : 'Pose';
+            const safeName = anim.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+            const fName = `${state.fileName}_${safeName}_${String(state.frameCounter).padStart(3, '0')}.png`;
+            
+            link.download = fName;
+            link.href = dataURL;
+            link.click();
+            state.frameCounter++;
+        });
+
+        // --- MAIN LOOP ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            if (state.currentMixer && state.isPlaying) {
+                state.currentMixer.update(delta);
+            }
+            
+            if(state.currentAction) {
+                els.frameDisp.innerText = Math.floor(state.currentAction.time * 30);
+            }
+
+            updateModelCenter();
+            updateCaptureCamera();
+            controls.update();
+
+            // Render
+            gridHelper.visible = true;
+            mainRenderer.render(scene, mainCamera);
+
+            gridHelper.visible = false;
+            previewRenderer.render(scene, captureCamera);
+        }
+
+        // Resize
+        window.addEventListener('resize', () => {
+            const w = els.world.clientWidth;
+            const h = els.world.clientHeight;
+            mainCamera.aspect = w / h;
+            mainCamera.updateProjectionMatrix();
+            mainRenderer.setSize(w, h);
+        });
+
+        // Init
+        animate();
+
+    </script>
+</body>
+</html>
